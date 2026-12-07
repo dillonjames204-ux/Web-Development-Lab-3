@@ -106,7 +106,7 @@ agent = Agent(
     tools=[player_stats_tool, opponent_history_tool]
 )
 # AI helped write the Streamlit chat interface.
-st.title("Georgia Tech Football Chatbot")
+st.title("Georgia Tech Football AI Agent")
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
