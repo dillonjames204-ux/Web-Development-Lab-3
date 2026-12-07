@@ -1,5 +1,4 @@
 # Lab 4: Agent page
-# TODO: Rename this file to fit your page. Keep the number at the front.
 #
 # Your chatbot again, but now the agent can call your own Python functions as tools
 # (see "Giving Your Agent Tools" on Canvas).
@@ -14,16 +13,19 @@
 #   - show what the agent did: which tools it called, and a display of their results
 #     (see "Displaying What the Agent Does" on Canvas)
 
+import os
+
 import requests
 import streamlit as st
 from pydantic_ai import Agent
-import os
+
 # Use the Gemini API key stored in Streamlit secrets.
 os.environ["GOOGLE_API_KEY"] = st.secrets["GOOGLE_API_KEY"]
 
 MODEL = "google:gemini-3.5-flash-lite"
 
-# Your tools go here (You must define your tools before your agent!):
+
+# ---------- Data-processing functions (written by us) ----------
 def get_opponent_record(matchup: dict) -> dict:
     """Count Georgia Tech's wins, losses, and ties against an opponent."""
     games = matchup["games"]
@@ -57,7 +59,10 @@ def get_player_record(player_data: list, player_name: str) -> list:
     return player_stats
 
 
+# ---------- Functions that ask the CFBD API for data ----------
 # AI helped write this function to retrieve player stats from CFBD.
+# @st.cache_data remembers each answer so repeat questions don't use up our CFBD request limit.
+@st.cache_data
 def get_player_stats(year: int, category: str) -> list:
     """Get Georgia Tech player statistics from CFBD."""
     response = requests.get(
@@ -70,6 +75,8 @@ def get_player_stats(year: int, category: str) -> list:
 
 
 # AI helped write this function to retrieve opponent history from CFBD.
+# Cached for the same reason as get_player_stats.
+@st.cache_data
 def get_matchup(opponent: str, start_year: int) -> dict:
     """Get Georgia Tech's game history against an opponent."""
     response = requests.get(
@@ -77,39 +84,75 @@ def get_matchup(opponent: str, start_year: int) -> dict:
         params={
             "team1": "Georgia Tech",
             "team2": opponent,
-            "minYear": start_year
+            "minYear": start_year,
         },
         headers={"Authorization": f"Bearer {st.secrets['CFBD_API_KEY']}"},
     )
     response.raise_for_status()
     return response.json()
 
+
+# ---------- Tools the agent can call ----------
 # AI helped write this tool so the chatbot can look up player statistics.
-def player_stats_tool(year: int, category: str, player_name: str) -> list:
-    """Look up a Georgia Tech player's stats for a season."""
-    player_data = get_player_stats(year, category)
+# AI also helped add the try/except so a CFBD error (like a rate limit) becomes
+# a message the agent can explain instead of crashing the page.
+def player_stats_tool(year: int, category: str, player_name: str) -> list | dict:
+    """Look up one Georgia Tech player's stats for ONE season.
+
+    Args:
+        year: A single season, like 2006.
+        category: Must be exactly "passing", "rushing", or "receiving".
+        player_name: The player's full name, like "Calvin Johnson".
+    """
+    try:
+        player_data = get_player_stats(year, category)
+    except requests.RequestException:
+        return {"error": "The football data service is busy or unavailable right now."}
     return get_player_record(player_data, player_name)
 
 
 # AI helped write this tool so the chatbot can look up opponent history.
+# AI also helped add the try/except, same as above.
 def opponent_history_tool(opponent: str, start_year: int) -> dict:
-    """Look up Georgia Tech's wins, losses, and ties against an opponent."""
-    matchup = get_matchup(opponent, start_year)
+    """Look up Georgia Tech's wins, losses, and ties against an opponent.
+
+    Args:
+        opponent: The opponent's team name, like "Georgia" or "Clemson".
+        start_year: Only count games from this year onward, like 1950.
+    """
+    try:
+        matchup = get_matchup(opponent, start_year)
+    except requests.RequestException:
+        return {"error": "The football data service is busy or unavailable right now."}
     return get_opponent_record(matchup)
 
 
-# Your agent goes here:
+# ---------- The agent ----------
 # AI helped create this agent and connect the two football tools.
 agent = Agent(
     MODEL,
-    instructions="You are a Georgia Tech football assistant. Use the available tools to answer questions about player statistics and Georgia Tech opponent history. Do not make up statistics or results.",
-    tools=[player_stats_tool, opponent_history_tool]
+    instructions=(
+        "You are a Georgia Tech football assistant. Use the available tools to answer "
+        "questions about player statistics and Georgia Tech opponent history. "
+        "Do not make up statistics or results. "
+        "Each tool call uses a limited data quota, so be efficient: look up one season "
+        "and one stat category at a time, and make at most 3 tool calls per question. "
+        "If the user doesn't say which season, ask which one they want instead of "
+        "checking every year. "
+        "If a tool returns an error, tell the user the data service is busy and to "
+        "try again in a minute."
+    ),
+    tools=[player_stats_tool, opponent_history_tool],
 )
+
+# ---------- Chat page ----------
 # AI helped write the Streamlit chat interface.
 st.title("Georgia Tech Football AI Agent")
 
 if "messages" not in st.session_state:
-    st.session_state.messages = []
+    st.session_state.messages = []  # what we show on screen
+if "history" not in st.session_state:
+    st.session_state.history = []  # what the agent remembers
 
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
@@ -125,11 +168,15 @@ if prompt:
 
     with st.chat_message("assistant"):
         try:
-            result = agent.run_sync(prompt)
+            # message_history lets the agent remember earlier questions
+            result = agent.run_sync(prompt, message_history=st.session_state.history)
             answer = result.output
+            st.session_state.history = result.all_messages()
+
             # AI helped create a display of the agent's tool calls and results.
+            # new_messages() shows only what happened for THIS question.
             with st.expander("See what the chatbot did"):
-                for message in result.all_messages():
+                for message in result.new_messages():
                     for part in message.parts:
                         if hasattr(part, "tool_name"):
                             st.write("Tool:", part.tool_name)
