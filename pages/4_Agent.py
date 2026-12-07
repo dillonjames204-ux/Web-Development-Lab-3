@@ -60,25 +60,41 @@ def get_player_record(player_data: list, player_name: str) -> list:
 
 
 # ---------- Functions that ask the CFBD API for data ----------
+# AI helped write this cache. Pydantic AI runs tools in a background thread, where
+# @st.cache_data doesn't work, so we keep answers in a plain dictionary instead.
+# st.cache_resource (called here in the main thread) keeps the same dictionary
+# between reruns so repeat questions don't use up our CFBD request limit.
+@st.cache_resource
+def get_api_cache() -> dict:
+    return {}
+
+
+API_CACHE = get_api_cache()
+
+
 # AI helped write this function to retrieve player stats from CFBD.
-# @st.cache_data remembers each answer so repeat questions don't use up our CFBD request limit.
-@st.cache_data
 def get_player_stats(year: int, category: str) -> list:
     """Get Georgia Tech player statistics from CFBD."""
+    key = ("player", year, category)
+    if key in API_CACHE:
+        return API_CACHE[key]
     response = requests.get(
         "https://api.collegefootballdata.com/stats/player/season",
         params={"year": year, "team": "Georgia Tech", "category": category},
         headers={"Authorization": f"Bearer {st.secrets['CFBD_API_KEY']}"},
     )
     response.raise_for_status()
-    return response.json()
+    API_CACHE[key] = response.json()
+    return API_CACHE[key]
 
 
 # AI helped write this function to retrieve opponent history from CFBD.
-# Cached for the same reason as get_player_stats.
-@st.cache_data
+# Uses the same cache as get_player_stats.
 def get_matchup(opponent: str, start_year: int) -> dict:
     """Get Georgia Tech's game history against an opponent."""
+    key = ("matchup", opponent, start_year)
+    if key in API_CACHE:
+        return API_CACHE[key]
     response = requests.get(
         "https://api.collegefootballdata.com/teams/matchup",
         params={
@@ -89,7 +105,8 @@ def get_matchup(opponent: str, start_year: int) -> dict:
         headers={"Authorization": f"Bearer {st.secrets['CFBD_API_KEY']}"},
     )
     response.raise_for_status()
-    return response.json()
+    API_CACHE[key] = response.json()
+    return API_CACHE[key]
 
 
 # ---------- Tools the agent can call ----------
