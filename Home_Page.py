@@ -19,6 +19,7 @@ navigate between the pages:
    what actually happened.
 2. **Football Chatbot**: Chat with an AI Yellow Jackets fan about Georgia Tech
    football and sports analytics.
+3. **Agent** Talk to our AI Agent about player specifics.
 """)
 
 st.caption("Data from the College Football Data API (CFBD).")
